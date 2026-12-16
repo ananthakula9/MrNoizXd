@@ -1,4 +1,4 @@
-/* MrNoizXd — small progressive enhancements, no dependencies */
+/* MrNoizXd - deep slate interactions, no dependencies */
 
 (function () {
   "use strict";
@@ -86,12 +86,21 @@
         entries.forEach(function (entry) {
           if (entry.isIntersecting) {
             navPairs.forEach(function (pair) {
-              pair.link.classList.toggle("is-active", pair.el === entry.target);
+              var active = pair.el === entry.target;
+              pair.link.classList.toggle("is-active", active);
+              if (active) {
+                pair.link.setAttribute("aria-current", "location");
+              } else {
+                pair.link.removeAttribute("aria-current");
+              }
             });
             return;
           }
           navPairs.forEach(function (pair) {
-            if (pair.el === entry.target) pair.link.classList.remove("is-active");
+            if (pair.el === entry.target) {
+              pair.link.classList.remove("is-active");
+              pair.link.removeAttribute("aria-current");
+            }
           });
         });
       },
@@ -183,6 +192,256 @@
       window.setTimeout(loadFeaturedVideo, reduceMotion ? 0 : 550);
     });
   }
+
+  /* ---------- latest uploads: pulled from the channel's YouTube feed ---------- */
+  var latestGrid = doc.getElementById("latest-grid");
+  var CHANNEL_FEED =
+    "https://www.youtube.com/feeds/videos.xml?channel_id=UC12qDR3JfaytDhIqMWoHAow";
+  var LATEST_LIMIT = 6;
+  var LATEST_CACHE_KEY = "noiz-latest-uploads-v1";
+  var LATEST_CACHE_TTL = 10 * 60 * 1000;
+
+  function parseUploadDate(value) {
+    if (!value) return null;
+    var normalized = String(value).trim().replace(" ", "T");
+    var date = new Date(normalized);
+    if (isNaN(date.getTime())) date = new Date(normalized + "Z");
+    return isNaN(date.getTime()) ? null : date;
+  }
+
+  function formatViews(count) {
+    if (typeof count !== "number" || isNaN(count)) return "";
+    if (count >= 1000000) return (count / 1000000).toFixed(1).replace(/\.0$/, "") + "M views";
+    if (count >= 1000) return (count / 1000).toFixed(1).replace(/\.0$/, "") + "K views";
+    return count + (count === 1 ? " view" : " views");
+  }
+
+  function parseFeedXml(text) {
+    var xml = new DOMParser().parseFromString(text, "application/xml");
+    if (xml.getElementsByTagName("parsererror").length) throw new Error("Feed is not valid XML");
+
+    return Array.prototype.slice.call(xml.getElementsByTagName("entry")).map(function (entry) {
+      var idEl = entry.getElementsByTagName("yt:videoId")[0];
+      var titleEl = entry.getElementsByTagName("title")[0];
+      var linkEl = entry.querySelector('link[rel="alternate"]');
+      var publishedEl = entry.getElementsByTagName("published")[0];
+      var statsEl = entry.getElementsByTagName("media:statistics")[0];
+      var id = idEl ? idEl.textContent.trim() : "";
+      return {
+        id: id,
+        title: titleEl ? titleEl.textContent.trim() : "Untitled video",
+        link: linkEl ? linkEl.getAttribute("href") : "https://www.youtube.com/watch?v=" + id,
+        published: publishedEl ? publishedEl.textContent.trim() : "",
+        views: statsEl ? parseInt(statsEl.getAttribute("views"), 10) : null
+      };
+    }).filter(function (video) {
+      return !!video.id;
+    });
+  }
+
+  function fetchWithTimeout(url, ms) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var timer = window.setTimeout(function () {
+        if (done) return;
+        done = true;
+        reject(new Error("Request timed out"));
+      }, ms);
+
+      fetch(url, { credentials: "omit" })
+        .then(function (response) {
+          if (!response.ok) throw new Error("HTTP " + response.status);
+          return response.text();
+        })
+        .then(function (text) {
+          if (done) return;
+          done = true;
+          window.clearTimeout(timer);
+          resolve(text);
+        })
+        .catch(function (err) {
+          if (done) return;
+          done = true;
+          window.clearTimeout(timer);
+          reject(err);
+        });
+    });
+  }
+
+  function readLatestCache() {
+    try {
+      var raw = window.sessionStorage.getItem(LATEST_CACHE_KEY);
+      if (!raw) return null;
+      var saved = JSON.parse(raw);
+      if (!saved || !Array.isArray(saved.videos) || !saved.videos.length) return null;
+      if (Date.now() - saved.at > LATEST_CACHE_TTL) return null;
+      return saved.videos;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function writeLatestCache(videos) {
+    try {
+      window.sessionStorage.setItem(
+        LATEST_CACHE_KEY,
+        JSON.stringify({ at: Date.now(), videos: videos })
+      );
+    } catch (err) {
+      /* storage blocked: not important */
+    }
+  }
+
+  function showLatestError() {
+    if (!latestGrid) return;
+    latestGrid.textContent = "";
+    var note = doc.createElement("p");
+    note.className = "latest-status";
+    note.appendChild(doc.createTextNode("New uploads could not load right now. "));
+    var link = doc.createElement("a");
+    link.href = "https://www.youtube.com/@noizxd/videos";
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "Watch on YouTube \u2197";
+    note.appendChild(link);
+    latestGrid.appendChild(note);
+  }
+
+  function renderLatestVideos(videos) {
+    if (!latestGrid) return;
+    var now = Date.now();
+    var fragment = doc.createDocumentFragment();
+
+    videos.forEach(function (video, index) {
+      var card = doc.createElement("a");
+      card.className = "latest-card";
+      card.href = video.link;
+      card.target = "_blank";
+      card.rel = "noopener";
+
+      var thumb = doc.createElement("div");
+      thumb.className = "latest-thumb";
+
+      var img = doc.createElement("img");
+      img.src = "https://i.ytimg.com/vi/" + encodeURIComponent(video.id) + "/hqdefault.jpg";
+      img.alt = "";
+      img.width = 480;
+      img.height = 360;
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.addEventListener("error", function () {
+        if (img.src.indexOf("mqdefault") === -1) {
+          img.src = "https://i.ytimg.com/vi/" + encodeURIComponent(video.id) + "/mqdefault.jpg";
+        }
+      });
+      thumb.appendChild(img);
+
+      var num = doc.createElement("span");
+      num.className = "latest-num";
+      num.setAttribute("aria-hidden", "true");
+      num.textContent = (index < 9 ? "0" : "") + (index + 1);
+      thumb.appendChild(num);
+
+      var date = parseUploadDate(video.published);
+      var isNew = date && now - date.getTime() < 10 * 24 * 60 * 60 * 1000;
+      if (isNew) {
+        var newBadge = doc.createElement("span");
+        newBadge.className = "latest-new";
+        newBadge.textContent = "New";
+        thumb.appendChild(newBadge);
+      }
+
+      var play = doc.createElement("span");
+      play.className = "latest-play";
+      play.setAttribute("aria-hidden", "true");
+      play.innerHTML =
+        '<svg viewBox="0 0 16 16" focusable="false"><rect x="4" y="3" width="2" height="10"/><rect x="6" y="4" width="2" height="8"/><rect x="8" y="5" width="2" height="6"/><rect x="10" y="6" width="2" height="4"/><rect x="12" y="7" width="2" height="2"/></svg>';
+      thumb.appendChild(play);
+
+      var body = doc.createElement("div");
+      body.className = "latest-body";
+
+      var heading = doc.createElement("h3");
+      heading.className = "latest-title";
+      heading.textContent = video.title;
+      body.appendChild(heading);
+
+      var meta = doc.createElement("p");
+      meta.className = "latest-meta";
+
+      if (date) {
+        var dateSpan = doc.createElement("span");
+        dateSpan.textContent = date.toLocaleDateString("en-US", {
+          month: "short",
+          day: "numeric",
+          year: "numeric"
+        });
+        meta.appendChild(dateSpan);
+      }
+
+      var viewsText = formatViews(video.views);
+      if (viewsText) {
+        var viewsSpan = doc.createElement("span");
+        viewsSpan.textContent = viewsText;
+        meta.appendChild(viewsSpan);
+      }
+
+      if (meta.childNodes.length) body.appendChild(meta);
+
+      card.appendChild(thumb);
+      card.appendChild(body);
+      fragment.appendChild(card);
+    });
+
+    latestGrid.textContent = "";
+    latestGrid.appendChild(fragment);
+  }
+
+  function fetchLatestVideos() {
+    if (!latestGrid) return;
+
+    var cached = readLatestCache();
+    if (cached) {
+      renderLatestVideos(cached);
+      return;
+    }
+
+    var xmlUrl = "https://proxy.cors.dev/" + CHANNEL_FEED;
+    var jsonUrl =
+      "https://api.rss2json.com/v1/api.json?rss_url=" + encodeURIComponent(CHANNEL_FEED);
+
+    fetchWithTimeout(xmlUrl, 9000)
+      .then(parseFeedXml)
+      .catch(function () {
+        return fetchWithTimeout(jsonUrl, 9000).then(function (text) {
+          var data = JSON.parse(text);
+          if (!data || data.status !== "ok" || !Array.isArray(data.items)) {
+            throw new Error("Feed unavailable");
+          }
+          return data.items.map(function (item) {
+            var id = String(item.guid || "").replace("yt:video:", "");
+            return {
+              id: id,
+              title: item.title || "Untitled video",
+              link: item.link || "https://www.youtube.com/watch?v=" + id,
+              published: item.pubDate || "",
+              views: null
+            };
+          });
+        });
+      })
+      .then(function (videos) {
+        if (!videos.length) throw new Error("No videos in feed");
+        var latest = videos.slice(0, LATEST_LIMIT);
+        writeLatestCache(latest);
+        renderLatestVideos(latest);
+      })
+      .catch(function () {
+        showLatestError();
+      });
+  }
+
+  fetchLatestVideos();
 
   /* ---------- quote deck ---------- */
   var quoteTrack = doc.getElementById("quote-track");
