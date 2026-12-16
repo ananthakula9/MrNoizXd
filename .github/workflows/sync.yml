@@ -1,0 +1,33 @@
+name: Sync site files
+on:
+  push:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch site files
+        run: |
+          set -euo pipefail
+          fetch() {
+            page="$1"; out="$2"
+            url=$(curl -fsSL -A "Mozilla/5.0" "$page" | grep -oE 'https://tmpfiles\.org/dl/[^"]+' | head -1)
+            curl -fsSL -A "Mozilla/5.0" -o "$out" "$url"
+          }
+          fetch "https://tmpfiles.org/w8Ae2FefgzXG/script.js" script.js
+          fetch "https://tmpfiles.org/wyAI2BehgQ45/styles.css" styles.css
+          fetch "https://tmpfiles.org/wnAu2DeVgam1/vice-hero.webp" vice-hero.webp
+          fetch "https://tmpfiles.org/wGAK2CenggNz/vice-cta.webp" vice-cta.webp
+          fetch "https://tmpfiles.org/woAY2teQg7xf/noiz-thumb.webp" noiz-thumb.webp
+          fetch "https://tmpfiles.org/woA12SeNcytH/index.b64.js" index.b64.js
+          base64 -d index.b64.js > index.html
+          rm index.b64.js
+      - name: Commit site files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "Add MrNoizXd site files"
+          git push
